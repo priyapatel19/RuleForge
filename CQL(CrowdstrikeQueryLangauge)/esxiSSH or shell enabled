@@ -1,0 +1,22 @@
+#Vendor=vmware #event.dataset=/^vcenter\.(vpxd|vpxd-main|vcsa-audit|hostd|vmkernel)$/  // Scope to detect VMware vCenter and ESXi logs relevant to hypervisor service activity.
+(@rawstring=/SSH access has been enabled/i OR (@rawstring=/ESXi Shell/i AND @rawstring=/has been enabled/i))  // Identify SSH/ESXi Shell enablement; indicates unauthorized administrative access
+
+// Classify events by enabled service
+| case {
+  @rawstring=/SSH access has been enabled/i | detectionType := "SSH Enabled";
+  @rawstring=/ESXi Shell/i AND @rawstring=/has been enabled/i | detectionType := "ESXi Shell Enabled";
+  * | detectionType := "Unknown";
+}
+
+// Calculate fixed 30-minute windows.
+| math:mod(field=@timestamp, divisor=1800000, as=offsetMs)
+| windowStart := @timestamp - offsetMs
+// Exclude approved or known benign activity.
+| $cloud_allowlist(rule=esxi_ssh/shell_enabled)
+// Aggregate events by service, host, and dataset while retaining investigation context.
+| groupBy([windowStart, vendor.target, vendor.user, detectionType, host.name], function=[count(as=hits), min(@timestamp, as=firstTime), max(@timestamp, as=lastTime), collect([#event.dataset, host.os.type, @sourcetype, Vendor.eventType, Vendor.message, user, @rawstring])])
+| hits>10 //Adding threshold
+// Convert the aggregation window and activity timestamps into readable values for SOC investigation.
+| $formatWindowStart(timeField="windowStart")
+| $formatFirstTime()
+| $formatLastTime()
